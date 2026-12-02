@@ -1022,30 +1022,28 @@ device_shared_yspec(clixon_handle h,
     char         *domain0;
     char         *digest2 = NULL;
 
-    if (clicon_option_bool(h, "CLICON_YANG_SCHEMA_MOUNT_SHARE")) {
-        domain0 = device_handle_domain_get(dh0);
-        /* New yspec only on first connect */
-        dh1 = NULL;
-        while ((dh1 = device_handle_each(h, dh1)) != NULL){
-            if (dh1 == dh0)
-                continue;
-            if ((xylib2 = device_handle_yang_lib_get(dh1)) == NULL)
-                continue;
-            if (strcmp(domain0, device_handle_domain_get(dh1)) != 0)
-                continue;
-            if (digest2){
-                free(digest2);
-                digest2 = NULL;
-            }
-            if (xyanglib_digest(xylib2, &digest2) < 0)
-                goto done;
-            if (clicon_strcmp(digest1, digest2) == 0)
-                break;
+    domain0 = device_handle_domain_get(dh0);
+    /* New yspec only on first connect */
+    dh1 = NULL;
+    while ((dh1 = device_handle_each(h, dh1)) != NULL){
+        if (dh1 == dh0)
+            continue;
+        if ((xylib2 = device_handle_yang_lib_get(dh1)) == NULL)
+            continue;
+        if (strcmp(domain0, device_handle_domain_get(dh1)) != 0)
+            continue;
+        if (digest2){
+            free(digest2);
+            digest2 = NULL;
         }
-        if (dh1 != NULL){
-            if (controller_mount_yspec_get(h, device_handle_name_get(dh1), &yspec) < 0)
-                goto done;
-        }
+        if (xyanglib_digest(xylib2, &digest2) < 0)
+            goto done;
+        if (clicon_strcmp(digest1, digest2) == 0)
+            break;
+    }
+    if (dh1 != NULL){
+        if (controller_mount_yspec_get(h, device_handle_name_get(dh1), &yspec) < 0)
+            goto done;
     }
     if (yspec1)
         *yspec1 = yspec;
