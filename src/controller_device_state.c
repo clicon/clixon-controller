@@ -2045,8 +2045,13 @@ device_state_handler(clixon_handle h,
                  */
                 if (clicon_option_bool(h, "CLICON_XMLDB_PRIVATE_CANDIDATE")){
                     /* Rebase private candidate with running */
+                    gettimeofday(&tc0, NULL);
                     if ((ret = backend_update(h, ct->ct_client_id, de, cberr)) < 0)
                         goto done;
+                    gettimeofday(&tc1, NULL);
+                    timersub(&tc1, &tc0, &tcd);
+                    clixon_debug(CLIXON_DBG_CTRL | CLIXON_DBG_TIMING, "%s: local commit: backend_update (privcand rebase): %ld.%03lds",
+                                 name, tcd.tv_sec, tcd.tv_usec/1000);
                     if (ret == 0){
                         if (controller_transaction_failed(h, ct->ct_id, ct, dh, TR_FAILED_DEV_IGNORE, name, cbuf_get(cberr)) < 0)
                             goto done;
