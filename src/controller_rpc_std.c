@@ -294,6 +294,86 @@ check_services_commit_subscription(clixon_handle h,
     return retval;
 }
 
+/*! Does node have a NETCONF operation attribute that is not "none"?
+ *
+ * @param[in]  x  XML node
+ * @retval     1  Yes
+ * @retval     0  No
+ * @retval    -1  Error
+ */
+static int
+has_operation(cxobj *x)
+{
+    cxobj *xa;
+    char  *ans = NULL;
+    char  *val;
+
+    if ((xa = xml_find_type(x, NULL, "operation", CX_ATTR)) == NULL)
+        return 0;
+    if (xml2ns(xa, xml_prefix(xa), &ans) < 0)
+        return -1;
+    if (ans == NULL || strcmp(ans, NETCONF_BASE_NAMESPACE) != 0)
+        return 0;
+    if ((val = xml_value(xa)) == NULL)
+        return 0;
+    return strcmp(val, "none") != 0;
+}
+
+/*! Remove subtrees of an edit-config tree that have no operation (are NONE)
+ *
+ * Only valid if default-operation is none. A subtree is kept if the node or any
+ * descendant has an operation that is not none. Ancestors of such nodes are kept,
+ * as are the keys of list entries so they remain identifiable. Subtrees below a node
+ * with an operation are kept as they are.
+ * @param[in]  x    XML node, must be bound to yang
+ * @retval     1    Node or descendant has an operation: keep
+ * @retval     0    No operation in subtree: caller may remove it
+ * @retval    -1    Error
+ */
+static int
+strip_none_subtrees(cxobj *x)
+{
+    int        retval = -1;
+    int        ret;
+    int        i;
+    int        keep = 0;
+    cxobj     *xc;
+    yang_stmt *y;
+    cvec      *cvk = NULL;
+    cg_var    *cv;
+
+    if ((ret = has_operation(x)) < 0)
+        goto done;
+    if (ret == 1 || (y = xml_spec(x)) == NULL){
+        retval = 1; /* operation or unknown: keep all of it */
+        goto done;
+    }
+    if (yang_keyword_get(y) == Y_LIST)
+        cvk = yang_cvec_get(y);
+    for (i = xml_child_nr(x) - 1; i >= 0; i--){
+        if ((xc = xml_child_i(x, i)) == NULL ||
+            xml_type(xc) != CX_ELMNT)
+            continue;
+        if ((ret = strip_none_subtrees(xc)) < 0)
+            goto done;
+        if (ret == 1){
+            keep = 1;
+            continue;
+        }
+        cv = NULL;
+        while (cvk && (cv = cvec_each(cvk, cv)) != NULL)
+            if (strcmp(cv_string_get(cv), xml_name(xc)) == 0)
+                break;
+        if (cv != NULL)
+            continue; /* list key */
+        if (xml_purge(xc) < 0)
+            goto done;
+    }
+    retval = keep;
+ done:
+    return retval;
+}
+
 /*! Controller wrapper of edit-config
  *
  * Find and remove creator attributes and create services/../created structures.
@@ -314,17 +394,21 @@ controller_edit_config(clixon_handle h,
                        void         *arg,
                        void         *regarg)
 {
-    int        retval = -1;
-    cxobj     *xc;
-    cvec      *nsc = NULL;
-    char      *target;
-    yang_stmt *yspec;
-    cxobj     *xconfig = NULL;
-    cxobj     *xserv;
-    int        ret;
+    int            retval = -1;
+    cxobj         *xc;
+    cvec          *nsc = NULL;
+    char          *target;
+    yang_stmt     *yspec;
+    cxobj         *xconfig = NULL;
+    cxobj         *xserv;
+    cxobj         *x;
+    cxobj         *xt;
+    char          *body;
+    int            i;
     struct timeval t0;
     struct timeval t1;
     struct timeval tdiff;
+    int            ret;
 
     gettimeofday(&t0, NULL);
     clixon_debug(CLIXON_DBG_CTRL, "Find and remove creator attributes and create services/../created structures");
@@ -348,6 +432,26 @@ controller_edit_config(clixon_handle h,
                  tdiff.tv_sec, tdiff.tv_usec/1000);
     if (ret == 0)
         goto ok;
+    /* Strip parts without operation, only valid if default-operation is none */
+    if ((x = xml_find_type(xe, NULL, "default-operation", CX_ELMNT)) != NULL &&
+        (body = xml_body(x)) != NULL &&
+        strcmp(body, "none") == 0){
+        gettimeofday(&t0, NULL);
+        for (i = xml_child_nr(xc) - 1; i >= 0; i--){
+            if ((xt = xml_child_i(xc, i)) == NULL ||
+                xml_type(xt) != CX_ELMNT)
+                continue;
+            if ((ret = strip_none_subtrees(xt)) < 0)
+                goto done;
+            if (ret == 0 && xml_purge(xt) < 0)
+                goto done;
+        }
+        gettimeofday(&t1, NULL);
+        timersub(&t1, &t0, &tdiff);
+        clixon_debug(CLIXON_DBG_CTRL | CLIXON_DBG_TIMING, "controller_edit_config: strip: %ld.%03lds",
+                     tdiff.tv_sec, tdiff.tv_usec/1000);
+    }
+
     if ((xconfig = xml_new(NETCONF_INPUT_CONFIG, NULL, CX_ELMNT)) == NULL)
         goto done;
     if (clixon_xml_parse_va(YB_NONE, NULL, &xconfig, NULL,
