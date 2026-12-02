@@ -35,22 +35,25 @@
      |       |       /           <--+
      |       v      v
      |<-- CS_DEVICE_SYNC
-     |      /
-     |     /
- CS_OPEN <+
+     |       |         ^
+     |       v          \
+     |<-- CS_SYNC_RPC    | pull
+     |      /            |
+     |     v             |
+ CS_OPEN  -------+-------+
 
 Push state-machine:
 
  PUSH-WAIT -------
      ^            \
      |             v
- PUSH-VALIDATE   PUSH-COMMIT
-     ^      \               \
-     |       v               v
- PUSH-EDIT2  PUSH-DISCARD   PUSH-COMMIT-SYNC*
-     ^            |          /
-     |            v         /
- PUSH-EDIT   PUSH-UNLOCK <--
+ PUSH-VALIDATE   PUSH-COMMIT -
+     ^      \              |  \
+     |       v             |   v
+ PUSH-EDIT2  PUSH-DISCARD  |   PUSH-SYNC-RPC
+     ^            |        |  /
+     |            v        | /
+ PUSH-EDIT   PUSH-UNLOCK <--+
      ^            |
      |            |
  PUSH-LOCK        |
@@ -1054,6 +1057,86 @@ device_shared_yspec(clixon_handle h,
     return retval;
 }
 
+/*! Resolve the mounted yang-spec for a device: reuse an equivalent or create new
+ *
+ * Given a device's complete schema-list (xyanglib), find an existing equivalent
+ * yang-spec to share (via domain+digest registry hit or another device's yspec),
+ * or create a new empty yspec to be parsed by the caller. In all cases (re-)bind
+ * the device's mount-point xpath to the resolved yspec and register it.
+ * @param[in]  h         Clixon handle
+ * @param[in]  dh        Clixon device handle.
+ * @param[in]  name      Device name
+ * @param[in]  xyanglib  Yang-lib (schema-list) in XML format
+ * @param[out] newp      Set to non-zero if a new yspec was created (needs parsing)
+ * @retval     0         OK
+ * @retval    -1         Error
+ */
+static int
+device_yspec_resolve(clixon_handle h,
+                     device_handle dh,
+                     char         *name,
+                     cxobj        *xyanglib,
+                     int          *newp)
+{
+    int         retval = -1;
+    int         new = 0;
+    char       *domain;
+    char       *digest = NULL;
+    yang_stmt  *yspec1 = NULL;
+    cbuf       *cbxpath = NULL;
+    const char *sharesrc;
+    yang_stmt  *ymounts;
+
+    domain = device_handle_domain_get(dh);
+    if (xyanglib_digest(xyanglib, &digest) < 0)
+        goto done;
+    if (yang_mount_get_xpath(h, domain, digest, &yspec1, NULL) < 0)
+        goto done;
+    if (controller_mount_xpath_get(name, &cbxpath) < 0)
+        goto done;
+    if (yspec1 != NULL){
+        sharesrc = "shared: domain+digest registry hit";
+    }
+    else {
+        if ((ymounts = clixon_yang_mounts_get(h)) == NULL){
+            clixon_err(OE_YANG, ENOENT, "Top-level yang mounts not found");
+            goto done;
+        }
+        if (yang_find(ymounts, Y_DOMAIN, domain) == NULL){
+            if (ydomain_new(h, domain) == NULL)
+                goto done;
+        }
+        if (device_shared_yspec(h, dh, xyanglib, digest, &yspec1) < 0)
+            goto done;
+        if (yspec1 == NULL){
+            if ((yspec1 = yspec_new1(h, domain, digest)) == NULL)
+                goto done;
+            yang_flag_set(yspec1, YANG_FLAG_SPEC_MOUNT);
+            new++;
+            sharesrc = "new: parse required (no equivalent schema-list found)";
+        }
+        else
+            sharesrc = "shared: reused yspec from another device";
+    }
+    clixon_debug(CLIXON_DBG_CTRL, "%s: YANG schema-mount domain:%s digest:%s -> %s",
+                 name, domain?domain:"(null)", digest?digest:"(null)", sharesrc);
+    /* yang_mount_xpath_bind() removes any stale binding of this xpath in other
+     * yspecs and (re-)adds it to yspec1. */
+    if (yang_mount_xpath_bind(h, yspec1, cbuf_get(cbxpath)) < 0)
+        goto done;
+    if (controller_mount_yspec_set(h, name, yspec1) < 0)
+        goto done;
+    if (newp)
+        *newp = new;
+    retval = 0;
+ done:
+    if (cbxpath)
+        cbuf_free(cbxpath);
+    if (digest)
+        free(digest);
+    return retval;
+}
+
 /*! Helper device_state_handler: check if transaction has ended, if so send [discard;]lock
  *
  * If the transaction has already failed (eg because a peer device failed or
@@ -1423,7 +1506,6 @@ device_state_handler(clixon_handle h,
     conn_state  conn_state;
     yang_stmt  *yspec0;
     int         new = 0;
-    yang_stmt  *yspec1 = NULL;
     int         nr;
     uint64_t    tid;
     controller_transaction *ct = NULL;
@@ -1432,9 +1514,6 @@ device_state_handler(clixon_handle h,
     cxobj      *xyanglib;
     char       *candidate = NULL;
     db_elmnt   *de = NULL;
-    char       *digest = NULL;
-    char       *domain;
-    cbuf       *cbxpath = NULL;
     int         ret;
 
     rpcname = xml_name(xmsg);
@@ -1501,42 +1580,7 @@ device_state_handler(clixon_handle h,
             }
             /* Check if there is another equivalent xyanglib */
             new = 0;
-            yspec1 = NULL;
-            domain = device_handle_domain_get(dh);
-            if (xyanglib_digest(xyanglib, &digest) < 0)
-                goto done;
-            if (yang_mount_get_xpath(h, domain, digest, &yspec1, NULL) < 0)
-                goto done;
-            if (yspec1 != NULL){
-                if (controller_mount_xpath_get(name, &cbxpath) < 0)
-                    goto done;
-            }
-            else { /* It may already exist? */
-                yang_stmt *ymounts;
-
-                if (controller_mount_xpath_get(name, &cbxpath) < 0)
-                    goto done;
-                if ((ymounts = clixon_yang_mounts_get(h)) == NULL){
-                    clixon_err(OE_YANG, ENOENT, "Top-level yang mounts not found");
-                    goto done;
-                }
-                if (yang_find(ymounts, Y_DOMAIN, domain) == NULL){
-                    if (ydomain_new(h, domain) == NULL)
-                        goto done;
-                }
-                if (device_shared_yspec(h, dh, xyanglib, digest, &yspec1) < 0)
-                    goto done;
-                if (yspec1 == NULL){
-                    if ((yspec1 = yspec_new1(h, domain, digest)) == NULL)
-                        goto done;
-                    new++;
-                    yang_flag_set(yspec1, YANG_FLAG_SPEC_MOUNT);
-                }
-            }
-            /* Unconditionally (re-)register this device's mount-point xpath */
-            if (yang_mount_xpath_bind(h, yspec1, cbuf_get(cbxpath)) < 0)
-                goto done;
-            if (controller_mount_yspec_set(h, name, yspec1) < 0)
+            if (device_yspec_resolve(h, dh, name, xyanglib, &new) < 0)
                 goto done;
             /* All schemas ready, parse them (may do device_close) */
             if (new){
@@ -1590,44 +1634,7 @@ device_state_handler(clixon_handle h,
         /* Check if there is another equivalent xyanglib
          */
         new = 0;
-        yspec1 = NULL;
-        domain =  device_handle_domain_get(dh);
-        if (xyanglib_digest(xyanglib, &digest) < 0)
-            goto done;
-        if (yang_mount_get_xpath(h, domain, digest, &yspec1, NULL) < 0)
-            goto done;
-        if (yspec1 != NULL){
-            if (controller_mount_xpath_get(name, &cbxpath) < 0)
-                goto done;
-        }
-        else {
-            yang_stmt *ymounts;
-
-            if (controller_mount_xpath_get(name, &cbxpath) < 0)
-                goto done;
-            if ((ymounts = clixon_yang_mounts_get(h)) == NULL){
-                clixon_err(OE_YANG, ENOENT, "Top-level yang mounts not found");
-                goto done;
-            }
-            if (yang_find(ymounts, Y_DOMAIN, domain) == NULL){
-                if (ydomain_new(h, domain) == NULL)
-                    goto done;
-            }
-            if (device_shared_yspec(h, dh, xyanglib, digest, &yspec1) < 0)
-                goto done;
-            if (yspec1 == NULL){
-                if ((yspec1 = yspec_new1(h, domain, digest)) == NULL)
-                    goto done;
-                yang_flag_set(yspec1, YANG_FLAG_SPEC_MOUNT);
-                new++;
-            }
-        }
-        /* yang_mount_xpath_bind() removes any stale binding of this xpath in
-         * other yspecs and (re-)adds it to yspec1. See comment at the
-         * equivalent CS_CONNECTING code above. */
-        if (yang_mount_xpath_bind(h, yspec1, cbuf_get(cbxpath)) < 0)
-            goto done;
-        if (controller_mount_yspec_set(h, name, yspec1) < 0)
+        if (device_yspec_resolve(h, dh, name, xyanglib, &new) < 0)
             goto done;
         nr = 0;
         if ((ret = device_send_get_schema_next(h, dh, s, &nr)) < 0)
@@ -1735,6 +1742,38 @@ device_state_handler(clixon_handle h,
          * this device's pulled config.
          *
          * The device is OK */
+        /* If sync-rpc: send it and store the reply for later out-of-sync checks */
+        ret = 0;
+        if (device_handle_sync_rpc_get(dh) != NULL &&
+            (ret = device_send_sync_rpc(h, dh)) < 0)
+            goto done;
+        if (ret == 1){
+            if (device_state_set(dh, CS_SYNC_RPC) < 0)
+                goto done;
+            break;
+        }
+        if (device_state_check_ok(h, dh, ct) < 0)
+            goto done;
+        break;
+    case CS_SYNC_RPC:
+        if (device_state_check_sanity(dh, tid, ct, name, conn_state, rpcname) == 0)
+            break;
+        /* Retval: 3 Unused, 2 OK, 1 Closed, 0 Failed, -1 Error */
+        if ((ret = device_recv_sync_rpc(h, dh, xmsg, rpcname, conn_state, 1, &cberr)) < 0)
+            goto done;
+        if (ret == 0){      /* The device has failed: received rpc-error */
+            if (controller_transaction_failed(h, tid, ct, dh, TR_FAILED_DEV_LEAVE, name, cbuf_get(cberr)) < 0)
+                goto done;
+            if (device_state_set(dh, CS_OPEN) < 0)
+                goto done;
+            break;
+        }
+        else if (ret == 1){ /* The device has failed and is closed */
+            if (controller_transaction_failed(h, tid, ct, dh, TR_FAILED_DEV_LEAVE, name, device_handle_logmsg_get(dh)) < 0)
+                goto done;
+            break;
+        }
+        /* The device is OK */
         if (device_state_check_ok(h, dh, ct) < 0)
             goto done;
         break;
@@ -1761,7 +1800,21 @@ device_state_handler(clixon_handle h,
             goto done;
         if (ret == 0)
             break;
-        if (device_send_get(h, dh, s, 0, NULL) < 0)
+        if (device_handle_sync_rpc_get(dh) != NULL){
+            /* Check if device is unchanged using sync-rpc instead of full config */
+            if ((ret = device_send_sync_rpc(h, dh)) < 0)
+                goto done;
+            if (ret == 0){
+                if (controller_transaction_failed(h, tid, ct, dh, TR_FAILED_DEV_IGNORE, name, "sync-rpc template not found") < 0)
+                    goto done;
+                if (device_send_lock(h, dh, 0) < 0)
+                    goto done;
+                if (device_state_set(dh, CS_PUSH_UNLOCK) < 0)
+                    goto done;
+                break;
+            }
+        }
+        else if (device_send_get(h, dh, s, 0, NULL) < 0)
             goto done;
         device_handle_tid_set(dh, ct->ct_id);
         if (device_state_set(dh, CS_PUSH_CHECK) < 0)
@@ -1771,12 +1824,24 @@ device_state_handler(clixon_handle h,
     case CS_PUSH_CHECK:
         if (device_state_check_sanity(dh, tid, ct, name, conn_state, rpcname) == 0)
             break;
-        /* Receive config data, force transient, ie do not commit */
-        if ((ret = device_recv_config(h, dh, xmsg, yspec0, rpcname, conn_state, 1, 0)) < 0)
-            goto done;
-        /* Compare transient with last sync 0: closed, 1: unequal, 2: is equal */
-        if (ret && (ret = device_config_compare(h, dh, name, ct, &cberr)) < 0)
-            goto done;
+        if (device_handle_sync_rpc_get(dh) != NULL){
+            /* Compare sync-rpc reply with last stored. 0: closed, 1: unequal, 2: is equal
+             * rpc-error is treated as unequal since the device cannot be verified */
+            if ((ret = device_recv_sync_rpc(h, dh, xmsg, rpcname, conn_state, 0, &cberr)) < 0)
+                goto done;
+            if (ret == 1)
+                ret = 0;
+            else if (ret != 2)
+                ret = 1;
+        }
+        else {
+            /* Receive config data, force transient, ie do not commit */
+            if ((ret = device_recv_config(h, dh, xmsg, yspec0, rpcname, conn_state, 1, 0)) < 0)
+                goto done;
+            /* Compare transient with last sync 0: closed, 1: unequal, 2: is equal */
+            if (ret && (ret = device_config_compare(h, dh, name, ct, &cberr)) < 0)
+                goto done;
+        }
         if (ret == 0){ /* closed */
             if (controller_transaction_failed(h, tid, ct, dh, TR_FAILED_DEV_LEAVE, name, device_handle_logmsg_get(dh)) < 0)
                 goto done;
@@ -2071,10 +2136,21 @@ device_state_handler(clixon_handle h,
         if (device_state_set(dh, CS_PUSH_COMMIT_SYNC) < 0)
             goto done;
 #else
-        if (device_send_lock(h, dh, 0) < 0)
+        /* If sync-rpc: store its reply after commit, then unlock in CS_PUSH_SYNC_RPC */
+        ret = 0;
+        if (device_handle_sync_rpc_get(dh) != NULL &&
+            (ret = device_send_sync_rpc(h, dh)) < 0)
             goto done;
-        if (device_state_set(dh, CS_PUSH_UNLOCK) < 0)
-            goto done;
+        if (ret == 1){
+            if (device_state_set(dh, CS_PUSH_SYNC_RPC) < 0)
+                goto done;
+        }
+        else {
+            if (device_send_lock(h, dh, 0) < 0)
+                goto done;
+            if (device_state_set(dh, CS_PUSH_UNLOCK) < 0)
+                goto done;
+        }
         if (conn_state == CS_PUSH_COMMIT){
             cxobj *xt = NULL;
             cbuf  *cb = NULL;
@@ -2142,6 +2218,23 @@ device_state_handler(clixon_handle h,
         if (ct->ct_state == TS_RESOLVED && ct->ct_result == TR_SUCCESS){
             clixon_err(OE_XML, 0, "Transaction unexpected SUCCESS state");
             goto done;
+        }
+        if (device_send_lock(h, dh, 0) < 0)
+            goto done;
+        if (device_state_set(dh, CS_PUSH_UNLOCK) < 0)
+            goto done;
+        break;
+    case CS_PUSH_SYNC_RPC:
+        if (device_state_check_sanity(dh, tid, ct, name, conn_state, rpcname) == 0)
+            break;
+        /* Store reply. An rpc-error is not fatal here: the lock is released regardless and
+         * the next push will detect that no valid reply is stored. */
+        if ((ret = device_recv_sync_rpc(h, dh, xmsg, rpcname, conn_state, 1, &cberr)) < 0)
+            goto done;
+        if (ret == 1){ /* closed */
+            if (controller_transaction_failed(h, tid, ct, dh, TR_FAILED_DEV_LEAVE, name, device_handle_logmsg_get(dh)) < 0)
+                goto done;
+            break;
         }
         if (device_send_lock(h, dh, 0) < 0)
             goto done;
@@ -2237,10 +2330,6 @@ device_state_handler(clixon_handle h,
     retval = 0;
  done:
     clixon_debug(CLIXON_DBG_CTRL|CLIXON_DBG_DETAIL, "retval:%d", retval);
-    if (cbxpath)
-        cbuf_free(cbxpath);
-    if (digest)
-        free(digest);
     if (cberr)
         cbuf_free(cberr);
     return retval;
