@@ -61,14 +61,6 @@
  */
 #undef NETCONF_LOCK_EXTRA_NAMESPACE
 
-/*! Keep actions datastore in memory, do not sync to file.
- *
- * In-mem is good for performance, but difficult to debug
- * Also may be unnecesary due to other optimizations
- * Use: CLICON_XMLDB_CACHE_STATUS instead
- */
-#define XMLDB_ACTION_INMEM 1
-
 /*! Pyapi or other services process
  * Note this set also in clispec:s and tests
  */

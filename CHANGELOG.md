@@ -18,6 +18,7 @@ Expected: January 2027
 
 ### New features
 
+* Permanently set candidate and actions XML datastore as in-memory (dont write to disk)
 * Added debug timing: `-D timing -D app` for transaction analysis
 * Added sync-rpc device config as an alternative to retrieving the full device config at sync check
   * See: https://clixon-controller-docs.readthedocs.io/en/latest/transactions.html#out-of-sync-using-sync-rpc

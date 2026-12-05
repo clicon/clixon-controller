@@ -61,6 +61,11 @@
   <CLICON_XMLDB_PRIVATE_CANDIDATE>false</CLICON_XMLDB_PRIVATE_CANDIDATE>
   <!-- Split datastores into multiple files -->
   <CLICON_XMLDB_MULTI>true</CLICON_XMLDB_MULTI>
+
+  <!-- Ensure both actions and candidate are only in-memory -->
+  <CLICON_XMLDB_CACHE_STATUS><name>candidate</name><status>inmem</status></CLICON_XMLDB_CACHE_STATUS>
+  <CLICON_XMLDB_CACHE_STATUS><name>actions</name><status>inmem</status></CLICON_XMLDB_CACHE_STATUS>
+
   <CLICON_STARTUP_MODE>running</CLICON_STARTUP_MODE>
   <!-- NACM is inlined in configuration -->
   <CLICON_NACM_MODE>internal</CLICON_NACM_MODE>

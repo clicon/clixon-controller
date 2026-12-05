@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Controller pyapi service test
+# Tests various aspects in a simplified service
 
 # Magic line must be first in script (see README.md)
 s="$_" ; . ./lib.sh || if [ "$s" = $0 ]; then exit 0; else return 0; fi
