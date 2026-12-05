@@ -1091,8 +1091,20 @@ xml_add_op(cxobj *x,
            void  *arg)
 {
     enum operation_type op = (intptr_t)arg;
+    cxobj              *xp;
+    yang_stmt          *yp;
+    int                 iskey;
 
     if (xml_flag(x, XML_FLAG_CACHE_DIRTY) != 0x0){
+        /* With inmem cache all nodes are CACHE_DIRTY: never delete list keys */
+        if ((xp = xml_parent(x)) != NULL &&
+            (yp = xml_spec(xp)) != NULL &&
+            yang_keyword_get(yp) == Y_LIST){
+            if ((iskey = yang_key_match(yp, xml_name(x), NULL)) < 0)
+                return -1;
+            if (iskey)
+                return 0;
+        }
         xml_flag_reset(x, XML_FLAG_CACHE_DIRTY);
         if (xml_add_attr(x, NETCONF_BASE_PREFIX, NETCONF_BASE_NAMESPACE, "xmlns", NULL) == NULL)
             return -1;
@@ -1736,10 +1748,6 @@ controller_commit_actions(clixon_handle           h,
     if ((de = xmldb_find(h, "actions")) == NULL)
         if ((de = xmldb_new(h, "actions")) == NULL)
             goto done;
-#ifdef XMLDB_ACTION_INMEM
-    xmldb_clear(h, "actions");
-    xmldb_cache_status_set(de, XMLDB_CACHE_INMEM);
-#endif
     if (xmldb_copy(h, candidate, "actions") < 0)
         goto done;
     if (services && actions == AT_DELETE){
