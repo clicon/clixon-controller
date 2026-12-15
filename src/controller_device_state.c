@@ -1742,9 +1742,12 @@ device_state_handler(clixon_handle h,
          * this device's pulled config.
          *
          * The device is OK */
-        /* If sync-rpc: send it and store the reply for later out-of-sync checks */
+        /* If sync-rpc: send it and store the reply for later out-of-sync checks.
+         * A transient pull (show devices diff) does not update the synced config,
+         * so the stored reply must not be refreshed either */
         ret = 0;
-        if (device_handle_sync_rpc_get(dh) != NULL &&
+        if ((ct == NULL || !ct->ct_pull_transient) &&
+            device_handle_sync_rpc_get(dh) != NULL &&
             (ret = device_send_sync_rpc(h, dh)) < 0)
             goto done;
         if (ret == 1){
@@ -1758,17 +1761,17 @@ device_state_handler(clixon_handle h,
     case CS_SYNC_RPC:
         if (device_state_check_sanity(dh, tid, ct, name, conn_state, rpcname) == 0)
             break;
-        /* Retval: 3 Unused, 2 OK, 1 Closed, 0 Failed, -1 Error */
+        /* Retval: 2 OK, 1 Failed (rpc-error), 0 Closed, -1 Error */
         if ((ret = device_recv_sync_rpc(h, dh, xmsg, rpcname, conn_state, 1, &cberr)) < 0)
             goto done;
-        if (ret == 0){      /* The device has failed: received rpc-error */
+        if (ret == 1){      /* The device has failed: received rpc-error */
             if (controller_transaction_failed(h, tid, ct, dh, TR_FAILED_DEV_LEAVE, name, cbuf_get(cberr)) < 0)
                 goto done;
             if (device_state_set(dh, CS_OPEN) < 0)
                 goto done;
             break;
         }
-        else if (ret == 1){ /* The device has failed and is closed */
+        else if (ret == 0){ /* The device has failed and is closed */
             if (controller_transaction_failed(h, tid, ct, dh, TR_FAILED_DEV_LEAVE, name, device_handle_logmsg_get(dh)) < 0)
                 goto done;
             break;
@@ -1829,10 +1832,6 @@ device_state_handler(clixon_handle h,
              * rpc-error is treated as unequal since the device cannot be verified */
             if ((ret = device_recv_sync_rpc(h, dh, xmsg, rpcname, conn_state, 0, &cberr)) < 0)
                 goto done;
-            if (ret == 1)
-                ret = 0;
-            else if (ret != 2)
-                ret = 1;
         }
         else {
             /* Receive config data, force transient, ie do not commit */
@@ -2236,7 +2235,7 @@ device_state_handler(clixon_handle h,
          * the next push will detect that no valid reply is stored. */
         if ((ret = device_recv_sync_rpc(h, dh, xmsg, rpcname, conn_state, 1, &cberr)) < 0)
             goto done;
-        if (ret == 1){ /* closed */
+        if (ret == 0){ /* closed */
             if (controller_transaction_failed(h, tid, ct, dh, TR_FAILED_DEV_LEAVE, name, device_handle_logmsg_get(dh)) < 0)
                 goto done;
             break;

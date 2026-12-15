@@ -52,7 +52,7 @@ jobs:
               test-connect-timeout-error.sh test-dead-connection-fast-fail.sh
               test-pull-timeout-revert.sh test-commit-validate-fail-local.sh
               test-cli-edit-config.sh test-cli-edit-multiple.sh
-              test-cli-order.sh test-cli-show-config.sh
+              test-cli-order.sh test-cli-show-config.sh test-sync-rpc.sh
               test-local-commit.sh test-controller-privcand.sh
           - group: change-lock
             pattern: >-

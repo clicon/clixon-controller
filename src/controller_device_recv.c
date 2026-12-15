@@ -889,11 +889,10 @@ sync_rpc_file(clixon_handle h,
  * @param[in]  rpcname    Name of RPC, only "rpc-reply" expected here
  * @param[in]  conn_state Device connection state
  * @param[in]  store      1: Store reply, 0: Compare with stored reply
- * @param[out] cberr      Error, free with cbuf_free (retval = 0 or 3)
- * @retval     3          Not equal or no stored reply (only if store=0), cberr set
+ * @param[out] cberr      Error, free with cbuf_free (retval = 1)
  * @retval     2          OK (stored, or equal)
- * @retval     1          Closed
- * @retval     0          Failed: received rpc-error
+ * @retval     1          Failed, cberr set: rpc-error, or (only if store=0) not equal/no stored reply
+ * @retval     0          Closed
  * @retval    -1          Error
  * @see device_send_sync_rpc
  * @note  Alternatively, one could store a digest in memory.
@@ -992,13 +991,13 @@ device_recv_sync_rpc(clixon_handle h,
         cbuf_free(cbf);
     return retval;
  failed:
-    retval = 0;
-    goto done;
- closed:
     retval = 1;
     goto done;
+ closed:
+    retval = 0;
+    goto done;
  notequal:
-    retval = 3;
+    retval = 1;
     goto done;
 }
 
