@@ -119,7 +119,7 @@ int   controller_transaction_state_set(controller_transaction *ct, transaction_s
 int   transaction_devdata_add(clixon_handle h, controller_transaction *ct, char *name, cxobj *devdata, cbuf **cberr);
 int   controller_transaction_notify(clixon_handle h, controller_transaction *ct);
 int   controller_transaction_progress_notify(clixon_handle h, controller_transaction *ct);
-int   controller_transaction_new(clixon_handle h, client_entry *ce, char *username, char *description, int lockdb,
+int   controller_transaction_new(clixon_handle h, client_entry *ce, char *username, char *description, int lockdb, int rpc,
                                  controller_transaction **ct, cbuf **cberr);
 int   controller_transaction_free(clixon_handle h, controller_transaction *ct);
 int   controller_transaction_free_all(clixon_handle h);

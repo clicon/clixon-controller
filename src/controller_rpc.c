@@ -822,7 +822,7 @@ rpc_config_pull(clixon_handle h,
         transient = strcmp(str, "true") == 0;
     /* A transient pull is an internal step of "show devices diff/check" */
     if ((ret = controller_transaction_new(h, ce, clicon_username_get(h),
-                                           transient ? "pull transient" : "pull", 1, &ct, &cberr)) < 0)
+                                           transient ? "pull transient" : "pull", 1, 0, &ct, &cberr)) < 0)
         goto done;
     if (ret == 0){
         if (netconf_operation_failed(cbret, "application", "%s", cbuf_get(cberr))< 0)
@@ -2498,7 +2498,7 @@ rpc_controller_commit(clixon_handle h,
     /* Initiate new transaction.
      * NB: this locks candidate, which always needs to be unlocked, eg by controller_transaction_done
      */
-    if ((ret = controller_transaction_new(h, ce, clicon_username_get(h), cbuf_get(cbtr), 1, &ct, &cberr)) < 0)
+    if ((ret = controller_transaction_new(h, ce, clicon_username_get(h), cbuf_get(cbtr), 1, 0, &ct, &cberr)) < 0)
         goto done;
     if (ret == 0){
         if (netconf_operation_failed(cbret, "application", "%s", cbuf_get(cberr))< 0)
@@ -2959,7 +2959,7 @@ rpc_connection_change(clixon_handle h,
         goto done;
     }
     cprintf(cbtr, "connection %s", operation);
-    if ((ret = controller_transaction_new(h, ce, clicon_username_get(h), cbuf_get(cbtr), 1, &ct, &cberr)) < 0)
+    if ((ret = controller_transaction_new(h, ce, clicon_username_get(h), cbuf_get(cbtr), 1, 0, &ct, &cberr)) < 0)
         goto done;
     if (ret == 0){
         if (netconf_operation_failed(cbret, "application", "%s", cbuf_get(cberr))< 0)
@@ -4112,7 +4112,7 @@ rpc_device_rpc_template_apply(clixon_handle h,
         else
             cprintf(cbtr, "rpc-device template (inline)");
     }
-    if ((ret = controller_transaction_new(h, ce, clicon_username_get(h), cbuf_get(cbtr), 0, &ct, &cberr)) < 0)
+    if ((ret = controller_transaction_new(h, ce, clicon_username_get(h), cbuf_get(cbtr), 0, 1, &ct, &cberr)) < 0)
         goto done;
     if (ret == 0){
         if (netconf_operation_failed(cbret, "application", "%s", cbuf_get(cberr))< 0)
@@ -4264,7 +4264,7 @@ rpc_device_rpc(clixon_handle h,
         goto ok;
     }
     /* Initiate new transaction */
-    if ((ret = controller_transaction_new(h, ce, clicon_username_get(h), "device-rpc", 0, &ct, &cberr)) < 0)
+    if ((ret = controller_transaction_new(h, ce, clicon_username_get(h), "device-rpc", 0, 1, &ct, &cberr)) < 0)
         goto done;
     if (ret == 0){
         if (netconf_operation_failed(cbret, "application", "%s", cbuf_get(cberr))< 0)

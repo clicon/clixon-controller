@@ -525,13 +525,16 @@ static int controller_transaction_free1(controller_transaction *ct);
  *
  * Failure to create a transaction include:
  * - Candidate is locked
- * - Ongoing transaction, only one active transaction is allowed.
- *   Actually should always be a sub-condition of the former condition
+ * - Ongoing transaction: a core transaction (rpc=0) requires that no other transaction is
+ *   active, including generic device-rpc ones. A generic device-rpc transaction (rpc=1)
+ *   is not blocked by other transactions, and does not block other rpc transactions.
+ *   Busy devices are skipped by the rpc itself.
  * @param[in]   h           Clixon handle
  * @param[in]   ce          Client/session entry
  * @param[in]   username    Which user created the transaction
  * @param[in]   description Description of transaction
  * @param[in]   lockdb      If true, lock candidate db, else reuse existing lock if any
+ * @param[in]   rpc         If true, generic device-rpc transaction: do not check for active transactions
  * @param[out]  ct          Transaction struct (if retval = 1)
  * @param[out]  reason      Reason for failure. Freed by caller
  * @retval      1           OK
@@ -545,6 +548,7 @@ controller_transaction_new(clixon_handle            h,
                            char                    *username,
                            char                    *description,
                            int                      lockdb,
+                           int                      rpc,
                            controller_transaction **ctp,
                            cbuf                   **cberr)
 {
@@ -619,7 +623,7 @@ controller_transaction_new(clixon_handle            h,
     if (clicon_ptr_get(h, "controller-transaction-list", (void**)&ct_list) == 0 &&
         (ct = ct_list) != NULL) {
         do {
-            if (ct->ct_state != TS_DONE){
+            if (ct->ct_state != TS_DONE && !rpc){
                 if ((*cberr = cbuf_new()) == NULL){
                     clixon_err(OE_UNIX, errno, "cbuf_new");
                     goto done;
