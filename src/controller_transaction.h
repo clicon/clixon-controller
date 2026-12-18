@@ -43,6 +43,16 @@
 /*! Keep this many transactions in list, 0 means unlimited */
 #define TRANSACTION_MAX_NR 100
 
+/*! An ordered-by user entry that was stripped before the services ran
+ *
+ * @see service_positions_restore()
+ */
+typedef struct {
+    char *sp_path;       /* Created path of the entry */
+    char *sp_list_xpath; /* XPath of its list (selects all entries of the list) */
+    int   sp_index;      /* Index among the entries of its list before the strip */
+} strip_position;
+
 /*! Clixon controller distributed transactions spanning device operation
  *
  * Note ct_devdata stores RPC replies and may consume large amount of memory
@@ -88,6 +98,9 @@ struct controller_transaction_t{
                                             be recorded as this device's running-time once
                                             commit_pulled_devices() successfully merges tmpdev into running. */
     cxobj             *ct_devdata;       /* Generic device data, eg CS_RPC_GENERIC */
+    strip_position    *ct_strip_positions; /* Ordered-by user entries stripped before actions,
+                                              see service_positions_restore() */
+    int                ct_strip_positions_len;
 };
 typedef struct controller_transaction_t controller_transaction;
 
