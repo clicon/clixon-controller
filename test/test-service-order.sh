@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Re-applying an unchanged service must not move its entries in an ordered-by user list
 #
-# A service creates an entry in an ordered-by user list (openconfig system dns servers),
-# between two entries that are not owned by any service:
-#   1.1.1.1 (manual), 2.2.2.2 (service dns-server s1), 3.3.3.3 (manual)
-# Re-applying s1 strips its entry from the actions db, and the service writes it back
+# A service creates two adjacent entries in an ordered-by user list (openconfig system dns
+# servers), between two entries that are not owned by any service:
+#   1.1.1.1 (manual), 2.2.2.2 2.2.2.3 (service dns-server s1), 3.3.3.3 (manual)
+# Re-applying s1 strips its entries from the actions db, and the service writes them back
 # unchanged. Expected:
-# - The order stays 1.1.1.1 2.2.2.2 3.3.3.3, in the controller and on the devices
+# - The order stays 1.1.1.1 2.2.2.2 2.2.2.3 3.3.3.3, in the controller and on the devices
 # - Nothing is pushed, so an unrelated, unpulled change on a device does not make the
 #   re-apply fail with "Device X has changed config"
+# When s1 no longer creates 2.2.2.2, 2.2.2.3 moves up into its place: 1.1.1.1 2.2.2.3 3.3.3.3
 
 # Magic line must be first in script (see README.md)
 s="$_" ; . ./lib.sh || if [ "$s" = $0 ]; then exit 0; else return 0; fi
@@ -84,8 +85,8 @@ module dns-order {
             leaf service-name {
                 type string;
             }
-            description "Creates one DNS server on every device";
-            leaf address {
+            description "Creates DNS servers on every device";
+            leaf-list address {
                 type string;
             }
             uses ctrl:created-by-service;
@@ -123,10 +124,11 @@ def setup(root, log, **kwargs):
                 system.create("dns")
             if system.dns.get_elements("servers") == []:
                 system.dns.create("servers")
-            server = parse_template(SERVER_XML,
-                                    SERVICE_NAME=instance.service_name.cdata,
-                                    ADDRESS=instance.address.cdata).server
-            system.dns.servers.add(server)
+            for address in instance.get_elements("address"):
+                server = parse_template(SERVER_XML,
+                                        SERVICE_NAME=instance.service_name.cdata,
+                                        ADDRESS=address.cdata).server
+                system.dns.servers.add(server)
 
 if __name__ == "__main__":
     setup()
@@ -204,7 +206,7 @@ sleep_open "$CFD" ""
 new "Verify service processes are running"
 expectpart "$($clixon_cli -1 -f $CFG processes service status)" 0 ".*running.*" ""
 
-# 1.1.1.1 manual, 2.2.2.2 from service s1, 3.3.3.3 manual, in that order
+# 1.1.1.1 manual, 2.2.2.2 and 2.2.2.3 from service s1, 3.3.3.3 manual, in that order
 for i in $(seq 1 $nr); do
     new "Add manual DNS server 1.1.1.1 on $IMG$i"
     expectpart "$($clixon_cli -1 -f $CFG -m configure set devices device $IMG$i config system dns servers server 1.1.1.1 config address 1.1.1.1)" 0 ""
@@ -213,8 +215,9 @@ done
 new "Commit 1.1.1.1"
 expectpart "$($clixon_cli -1 -f $CFG -m configure commit 2>&1)" 0 "^$"
 
-new "Add service dns-server s1 with 2.2.2.2"
+new "Add service dns-server s1 with 2.2.2.2 and 2.2.2.3"
 expectpart "$($clixon_cli -1 -f $CFG -m configure set services dns-server s1 address 2.2.2.2)" 0 ""
+expectpart "$($clixon_cli -1 -f $CFG -m configure set services dns-server s1 address 2.2.2.3)" 0 ""
 
 new "Commit service s1"
 expectpart "$($clixon_cli -1 -f $CFG -m configure commit 2>&1)" 0 "^$"
@@ -227,7 +230,7 @@ done
 new "Commit 3.3.3.3"
 expectpart "$($clixon_cli -1 -f $CFG -m configure commit 2>&1)" 0 "^$"
 
-check_order "1.1.1.1 2.2.2.2 3.3.3.3"
+check_order "1.1.1.1 2.2.2.2 2.2.2.3 3.3.3.3"
 
 # Re-apply the unchanged service
 new "Re-apply s1 diff: no change"
@@ -236,8 +239,17 @@ expectpart "$($clixon_cli -1 -f $CFG -m configure apply services dns-order:dns-s
 new "Re-apply s1"
 expectpart "$($clixon_cli -1 -f $CFG -m configure apply services dns-order:dns-server s1 2>&1)" 0 "^$"
 
-# Fails if the re-created 2.2.2.2 was appended to the end of the list
-check_order "1.1.1.1 2.2.2.2 3.3.3.3"
+# Fails if the re-created entries were appended to the end of the list
+check_order "1.1.1.1 2.2.2.2 2.2.2.3 3.3.3.3"
+
+# s1 no longer creates 2.2.2.2: 2.2.2.3 must take its place
+new "Remove 2.2.2.2 from s1"
+expectpart "$($clixon_cli -1 -f $CFG -m configure delete services dns-server s1 address 2.2.2.2)" 0 ""
+
+new "Commit s1 without 2.2.2.2"
+expectpart "$($clixon_cli -1 -f $CFG -m configure commit 2>&1)" 0 "^$"
+
+check_order "1.1.1.1 2.2.2.3 3.3.3.3"
 
 # Change something unrelated directly on the first device, without pulling
 ip1=$(echo $CONTAINERS | awk '{print $1}')
@@ -273,7 +285,7 @@ fi
 new "Re-apply s1 with ${IMG}1 changed on device"
 expectpart "$($clixon_cli -1 -f $CFG -m configure apply services dns-order:dns-server s1 2>&1)" 0 "^$" --not-- "has changed config"
 
-check_order "1.1.1.1 2.2.2.2 3.3.3.3"
+check_order "1.1.1.1 2.2.2.3 3.3.3.3"
 
 if $BE; then
     new "Kill old backend"
