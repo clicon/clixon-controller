@@ -35,6 +35,9 @@ Expected: January 2027
 
 ### Corrected Bugs
 
+* Fixed: Re-running a service moved its entries in `ordered-by user` lists to the end of the list
+  * The device was pushed although nothing changed, and the commit failed if the device had unpulled changes
+  * Re-created entries are now moved back between the same neighbours.
 * Fixed: [An idle clixon_cli session (sitting at the interactive prompt) eventually blocks clixon_backend indefinitely on its internal Unix domain IPC socket](https://github.com/clicon/clixon-controller/issues/269)
   * CLI subscribes to transaction notifications on demand, only while waiting for a transaction
 * Fixed: [Some discrepancies with controller-transaction-progress notifications](https://github.com/clicon/clixon-controller/issues/263)

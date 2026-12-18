@@ -682,6 +682,8 @@ controller_transaction_new(clixon_handle            h,
 static int
 controller_transaction_free1(controller_transaction *ct)
 {
+    int i;
+
     if (ct->ct_username)
         free(ct->ct_username);
     if (ct->ct_description)
@@ -706,6 +708,12 @@ controller_transaction_free1(controller_transaction *ct)
         cvec_free(ct->ct_devices_synced);
     if (ct->ct_devdata)
         xml_free(ct->ct_devdata);
+    for (i=0; i<ct->ct_strip_positions_len; i++){
+        free(ct->ct_strip_positions[i].sp_path);
+        free(ct->ct_strip_positions[i].sp_list_xpath);
+    }
+    if (ct->ct_strip_positions)
+        free(ct->ct_strip_positions);
     free(ct);
     return 0;
 }

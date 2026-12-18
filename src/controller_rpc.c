@@ -1146,6 +1146,73 @@ xml_find_device_mountpoint(cxobj  *x,
     return 0;
 }
 
+/*! Index of x among the entries of its list or leaf-list (the siblings with its YANG spec)
+ */
+static int
+list_entry_index(cxobj *x)
+{
+    cxobj *xs;
+    int    ix = 0;
+    int    i = 0;
+
+    while ((xs = xml_child_iter(xml_parent(x), &ix, CX_ELMNT)) != NULL && xs != x)
+        if (xml_spec(xs) == xml_spec(x))
+            i++;
+    return i;
+}
+
+/*! Record a stripped ordered-by user entry: its created path, its list and its index there
+ *
+ * @param[in]  ct    Transaction, the entry is added to ct_strip_positions
+ * @param[in]  path  Created path of x
+ * @param[in]  x     List or leaf-list entry, before it is stripped
+ * @retval     0     OK
+ * @retval    -1     Error
+ * @see service_positions_restore
+ */
+static int
+strip_position_add(controller_transaction *ct,
+                   char                   *path,
+                   cxobj                  *x)
+{
+    int             retval = -1;
+    strip_position *sp;
+    char           *parent = NULL;
+    cbuf           *cb = NULL;
+
+    if ((sp = realloc(ct->ct_strip_positions,
+                      (ct->ct_strip_positions_len + 1) * sizeof(*sp))) == NULL){
+        clixon_err(OE_UNIX, errno, "realloc");
+        goto done;
+    }
+    ct->ct_strip_positions = sp;
+    sp = &sp[ct->ct_strip_positions_len++];
+    memset(sp, 0, sizeof(*sp));
+    sp->sp_index = list_entry_index(x);
+    if ((sp->sp_path = strdup(path)) == NULL){
+        clixon_err(OE_UNIX, errno, "strdup");
+        goto done;
+    }
+    if (xml2xpath(xml_parent(x), NULL, 0, 0, &parent) < 0)
+        goto done;
+    if ((cb = cbuf_new()) == NULL){
+        clixon_err(OE_UNIX, errno, "cbuf_new");
+        goto done;
+    }
+    cprintf(cb, "%s/%s", parent, xml_name(x));
+    if ((sp->sp_list_xpath = strdup(cbuf_get(cb))) == NULL){
+        clixon_err(OE_UNIX, errno, "strdup");
+        goto done;
+    }
+    retval = 0;
+ done:
+    if (parent)
+        free(parent);
+    if (cb)
+        cbuf_free(cb);
+    return retval;
+}
+
 /*! Mark device-config nodes referenced by a service's "created" path list
  *
  * For each <path> child of xc0 - a services/<name>/created node find the corresponding
@@ -1159,16 +1226,19 @@ xml_find_device_mountpoint(cxobj  *x,
  * @param[in]     xt1          Target tree (eg actions/running db) to mark/purge nodes in
  * @param[in,out] replace_devs Device names (unique) needing a whole-subtree config replace
  * @param[in,out] nmarked      If non-NULL, incremented once per path marked or purged
+ * @param[in,out] ct           If non-NULL, record the stripped ordered-by user entries in ct
  * @retval        0            OK
  * @retval       -1            Error
  * @see service_check_devstate
+ * @see service_positions_restore
  */
 static int
-strip_service_mark_created_paths(clixon_handle h,
-                                 cxobj        *xc0,
-                                 cxobj        *xt1,
-                                 cvec         *replace_devs,
-                                 int          *nmarked)
+strip_service_mark_created_paths(clixon_handle           h,
+                                 cxobj                  *xc0,
+                                 cxobj                  *xt1,
+                                 cvec                   *replace_devs,
+                                 int                    *nmarked,
+                                 controller_transaction *ct)
 {
     int        retval = -1;
     cxobj     *xp;
@@ -1194,6 +1264,13 @@ strip_service_mark_created_paths(clixon_handle h,
         if (xmnt != NULL && (ret = xml_yang_mount_get(h, xmnt, NULL, NULL, &yspec)) < 0)
             goto done;
         if (xmnt != NULL && ret == 1 && yspec != NULL){
+            /* Remember where an ordered-by user entry was, so that it can be moved
+             * back when the service re-creates it */
+            if (ct != NULL &&
+                xml_spec(xd) != NULL && yang_is_ordered_by_user(xml_spec(xd))){
+                if (strip_position_add(ct, xpath, xd) < 0)
+                    goto done;
+            }
             /* YANG mounted: normal per-node delete-edit marking, keys resolved via YANG */
             xml_flag_set(xd, XML_FLAG_MARK|XML_FLAG_CACHE_DIRTY);
             xml_apply_ancestor(xd, (xml_applyfn_t*)xml_flag_set, (void*)XML_FLAG_CHANGE);
@@ -1287,6 +1364,8 @@ strip_service_replace_device_config(cxobj      *xt1,
  * @param[in]  h       Clixon handle
  * @param[in]  db      Database
  * @param[in]  cvv     Vector of services, if empty then all
+ * @param[in]  ct      If non-NULL, record the stripped ordered-by user entries in ct,
+ *                     see service_positions_restore
  * @param[out] closedp Set to device handle if a referenced device is closed
  * @retval     0       OK (check *closedp)
  * @retval    -1       Error
@@ -1295,7 +1374,8 @@ strip_service_replace_device_config(cxobj      *xt1,
 static int
 strip_service_data_from_device_config(clixon_handle           h,
                                       const char             *db,
-                                      cvec                   *cvv)
+                                      cvec                   *cvv,
+                                      controller_transaction *ct)
 {
     int     retval = -1;
     cxobj  *xt0 = NULL;
@@ -1334,7 +1414,7 @@ strip_service_data_from_device_config(clixon_handle           h,
             if ((xc0 = xpath_first(xt0, NULL, "services/%s/created", cv_name_get(cv))) == NULL)
                 continue;
             /* Read created from read-only running */
-            if (strip_service_mark_created_paths(h, xc0, xt1, replace_devs, NULL) < 0)
+            if (strip_service_mark_created_paths(h, xc0, xt1, replace_devs, NULL, ct) < 0)
                 goto done;
             xc1 = xpath_first(xt1, NULL, "services/%s/created", cv_name_get(cv));
             if (xc1){
@@ -1356,7 +1436,7 @@ strip_service_data_from_device_config(clixon_handle           h,
             goto done;
         for (i=0; i<veclen; i++){
             xc0 = vec[i];
-            if (strip_service_mark_created_paths(h, xc0, xt1, replace_devs, &touch) < 0)
+            if (strip_service_mark_created_paths(h, xc0, xt1, replace_devs, &touch, ct) < 0)
                 goto done;
         }
         if (vec)
@@ -1753,14 +1833,14 @@ controller_commit_actions(clixon_handle           h,
     if (services && actions == AT_DELETE){
         /* Delete service, do not activate/notify actions, just push deletes to devices
            Strip service data in device config */
-        if (strip_service_data_from_device_config(h, "actions", cvv) < 0)
+        if (strip_service_data_from_device_config(h, "actions", cvv, NULL) < 0)
             goto done;
         if (commit_push_after_actions(h, ct, candidate) < 0)
             goto done;
     }
     else if (services && (actions == AT_FORCE || cvec_len(cvv) > 0)){
         /* Strip service data in device config for services that changed. */
-        if (strip_service_data_from_device_config(h, "actions", cvv) < 0)
+        if (strip_service_data_from_device_config(h, "actions", cvv, ct) < 0)
             goto done;
         /* IF Services exist AND
          * either service changes or forced,
@@ -2124,6 +2204,117 @@ commit_push_fail_closed(clixon_handle           h,
     }
     if (controller_transaction_done(h, ct, TR_FAILED) < 0)
         goto done;
+    retval = 0;
+ done:
+    return retval;
+}
+
+/*! Compare two stripped entries: by list, then by index in the list
+ */
+static int
+strip_position_cmp(const void *a,
+                   const void *b)
+{
+    const strip_position *pa = a;
+    const strip_position *pb = b;
+    int                   cmp;
+
+    if ((cmp = strcmp(pa->sp_list_xpath, pb->sp_list_xpath)) != 0)
+        return cmp;
+    return pa->sp_index - pb->sp_index;
+}
+
+/*! Move x to index i among the entries of its list, or last if the list has fewer entries
+ *
+ * @param[in]  x  List or leaf-list entry
+ * @param[in]  i  Index among the other entries of its list
+ * @retval     0  OK
+ * @retval    -1  Error
+ */
+static int
+list_entry_move(cxobj *x,
+                int    i)
+{
+    cxobj     *xp = xml_parent(x);
+    yang_stmt *y = xml_spec(x);
+    cxobj     *xs;
+    int        slot;
+    int        ix = 0;
+    int        k = 0;
+
+    if (list_entry_index(x) == i)
+        return 0;
+    slot = xml_child_order(xp, x); /* Where it was, if it is the only entry */
+    if (xml_rm(x) < 0)
+        return -1;
+    /* The slot of the entry now at index i, or the slot after the last entry */
+    while ((xs = xml_child_iter(xp, &ix, CX_ELMNT)) != NULL){
+        if (xml_spec(xs) != y)
+            continue;
+        if (k++ == i){
+            slot = ix - 1;
+            break;
+        }
+        slot = ix;
+    }
+    if (xml_child_insert_pos(xp, x, slot) < 0)
+        return -1;
+    xml_parent_set(x, xp);
+    xml_flag_set(x, XML_FLAG_CACHE_DIRTY);
+    xml_apply_ancestor(x, (xml_applyfn_t*)xml_flag_set, (void*)XML_FLAG_CACHE_DIRTY);
+    return 0;
+}
+
+/*! Move ordered-by user entries that the services re-created back where they were
+ *
+ * strip_service_data_from_device_config() deletes the services' entries from the actions db,
+ * and the services write them back. A new ordered-by user entry is appended last, so an
+ * unchanged entry would move to the end of its list, and the device would be pushed.
+ *
+ * The entries of each list are moved back in their order before the strip. An entry that the
+ * services did not re-create is skipped, and the stripped entries after it in its list move up
+ * one, so that every entry stays between the same neighbours. Example, s1 and s2 are stripped:
+ *   Before the strip:          A s1 B s2 C
+ *   Services re-create both:   A B C s1 s2   s1 to index 1, then s2 to index 3: A s1 B s2 C
+ *   Services re-create s2:     A B C s2      s2 to index 3-1: A B s2 C
+ * @param[in]  h   Clixon handle
+ * @param[in]  ct  Transaction, with the entries in ct_strip_positions
+ * @retval     0   OK
+ * @retval    -1   Error
+ */
+static int
+service_positions_restore(clixon_handle           h,
+                          controller_transaction *ct)
+{
+    int             retval = -1;
+    cxobj          *xt = NULL;
+    cxobj          *xd;
+    strip_position *sp;
+    char           *list = NULL;
+    int             dropped = 0; /* Stripped entries before sp in its list that are gone */
+    int             i;
+
+    if (ct->ct_strip_positions_len == 0)
+        goto ok;
+    if (xmldb_get_cache(h, "actions", &xt, NULL) < 0)
+        goto done;
+    /* Lowest index first within each list, so the entries before each move are already in place */
+    qsort(ct->ct_strip_positions, ct->ct_strip_positions_len, sizeof(strip_position),
+          strip_position_cmp);
+    for (i=0; i<ct->ct_strip_positions_len; i++){
+        sp = &ct->ct_strip_positions[i];
+        if (list == NULL || strcmp(list, sp->sp_list_xpath) != 0){
+            list = sp->sp_list_xpath;
+            dropped = 0;
+        }
+        if ((xd = xpath_first(xt, NULL, "%s", sp->sp_path)) == NULL){
+            dropped++;
+            continue;
+        }
+        if (list_entry_move(xd, sp->sp_index - dropped) < 0)
+            goto done;
+    }
+ ok:
     retval = 0;
  done:
     return retval;
@@ -3175,6 +3366,9 @@ rpc_transactions_actions_done(clixon_handle h,
             break;
         }
         controller_transaction_state_set(ct, TS_INIT, -1); /* Multiple actions */
+        /* Put the entries the services re-created back where the strip took them from */
+        if (service_positions_restore(h, ct) < 0)
+            goto done;
         /* Start device push process: compute diff send edit-configs */
         if (commit_push_after_actions(h, ct, candidate) < 0)
             goto done;
